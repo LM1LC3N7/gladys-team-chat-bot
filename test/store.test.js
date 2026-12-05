@@ -18,7 +18,14 @@ function make(t, dir, { fs, timers } = {}) {
   const loaded = [];
   store.onLoad = (state) => loaded.push(state);
   store.snapshot = () => ({ salt: loaded[0]?.salt, sends: [1, 2, 3], marks: [] });
-  t.after(() => store.stop());
+  t.after(() => {
+    // A write held by a test must not keep stop() waiting on a test clock.
+    if (fs?.release) {
+      fs.hangWrite = false;
+      fs.release();
+    }
+    return store.stop();
+  });
   return { store, logger, loaded };
 }
 
@@ -129,14 +136,14 @@ test('persist: false when the write fails or is too slow, true once written', as
   store.start();
   await settle();
   fs.failWrite = 'ENOSPC';
-  assert.equal(await drive(clock, store.persist(1_000)), false);
+  assert.equal(await drive(clock, store.persist(1_000), { max: 5_000 }), false);
   fs.failWrite = undefined;
   fs.hangWrite = true;
-  assert.equal(await drive(clock, store.persist(1_000)), false);
+  assert.equal(await drive(clock, store.persist(1_000), { max: 5_000 }), false);
   fs.hangWrite = false;
   fs.release();
   await settle();
-  assert.equal(await drive(clock, store.persist(1_000)), true);
+  assert.equal(await drive(clock, store.persist(1_000), { max: 5_000 }), true);
 });
 
 test('stop() waits for a stuck write 2 s at most', async (t) => {

@@ -50,7 +50,11 @@ premier message).
   laisse aller vers ce canal ou vers tous les canaux) : un message 1:1 à l’adresse de l’utilisateur.
 
 Les textes sont coupés à 4096 caractères, et le message entier à 7000 octets (Webex refuse au-delà de
-7439). Les images (scène « Envoyer une image de caméra ») ne sont pas publiées dans cette version : le
+7439). Les mentions sont neutralisées : `<@all>` et les semblables sont publiés comme du texte et ne
+notifient personne (un espace de largeur nulle est inséré après le `<`), et les étoiles d’un titre sont
+échappées. Le reste du Markdown part tel quel : les **liens et les images** (`![](url)`) sont laissés à
+Webex, qui les affiche ; un texte alimenté par un capteur ou un autre module ne doit pas être cru
+aveuglément. Les images (scène « Envoyer une image de caméra ») ne sont pas publiées dans cette version : le
 texte d’un tel message l’est.
 
 ## Limites et sécurité
@@ -62,13 +66,15 @@ texte d’un tel message l’est.
   compte pas.
 - **`/data` illisible, lent (plus de 1 s) ou en échec d’écriture** : **2 messages par 24 h** au plus
   partent dans cet état (comptés en mémoire), puis plus rien tant que `/data` ne marche pas. Le statut le
-  dit.
+  dit. Ce budget **repart à 2 à chaque redémarrage** de l’intégration (la mémoire est vide) : trois
+  redémarrages dans la journée avec `/data` illisible peuvent laisser partir 6 messages.
 - **Pas de second essai** : un message part une fois. Si Webex ne répond pas, ou répond 429, 423, 5xx ou
   un code que sa documentation ne décrit pas comme « non traité », il est peut-être publié : il est
-  compté et jamais renvoyé (pas de doublon).
+  compté, la cible est mise en pause (ci-dessous) et il n’est jamais renvoyé (pas de doublon).
 - Une requête à la fois, deux départs **à 500 ms d’écart au moins**.
 - **Pauses, par cible** (espace ou personne) : après un 429 ou un 423 la cible attend le délai
-  `Retry-After` ; sans lui, et après un 5xx ou une réponse inattendue, 60 s doublées jusqu’à 1 h ;
+  `Retry-After` ; sans lui, après un 5xx, une réponse inattendue ou **un message resté sans réponse**
+  (délai dépassé, connexion coupée après le départ du corps), 60 s doublées jusqu’à 1 h ;
   toujours entre 60 s et 6 h, gardées au redémarrage, revenues à 60 s après un succès. Une cible en
   difficulté ne met pas les autres en pause (le plafond et l’espacement restent communs).
 - **403, 404** (bot retiré de l’espace, adresse inconnue) : la cible est refusée pendant **24 h** ; un
@@ -78,6 +84,10 @@ texte d’un tel message l’est.
   lui. Un **nouveau jeton** enregistré dans la configuration est essayé tout de suite ; un **Tester le
   bot** réussi le débloque aussi. Un 401 ou 403 en listant les espaces, un 403 sur l’identité, ou une
   réponse illisible valent « non lu », jamais un refus du jeton.
+- **Jeton d’une personne** : avant le premier message (et à chaque nouveau jeton) l’intégration lit
+  l’identité du jeton (`GET /people/me`, hors plafond). Si ce n’est pas celui d’un bot, rien n’est envoyé
+  avec lui (les messages seraient publiés au nom d’une personne), le statut le dit, et un nouveau jeton
+  est essayé tout de suite ; **Tester le bot** le dit aussi. Une identité illisible ne bloque pas.
 - Les boutons qui lisent Webex tournent une fois toutes les 5 s au plus.
 - Gladys attend la réponse à un message 5 s : l’intégration abandonne à 3,5 s.
 

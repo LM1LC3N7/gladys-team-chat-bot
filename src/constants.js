@@ -37,6 +37,8 @@ export const ACTION_BUDGET_MS = 20_000;
 export const REQUEST_TIMEOUT_MS = 15_000;
 /** Below this remaining budget, a request is not started at all. */
 export const MIN_REQUEST_MS = 1_000;
+/** The identity read before the first message of a token: its own budget, at most this long. */
+export const IDENTITY_BUDGET_MS = 8_000;
 /** The buttons that read Webex (identity, spaces) are not run faster than this. */
 export const BUTTON_GAP_MS = 5_000;
 

@@ -25,7 +25,7 @@ const B = `room:${ROOM_2}`;
 const body = (room = ROOM_1) => ({ roomId: room, markdown: 'x' });
 
 /** A sender on an in-memory /data, read, with a token. */
-async function make(t, { fs = memFs(), clock = testClock(), load = true, cap } = {}) {
+async function make(t, { fs = memFs(), clock = testClock(), load = true, cap, known = true } = {}) {
   const store = new Store({ dir: '/data', timers: clock.timers, logger: memoryLogger(), fs });
   const webex = fakeWebex(clock);
   const sender = new Sender({
@@ -36,6 +36,10 @@ async function make(t, { fs = memFs(), clock = testClock(), load = true, cap } =
     timers: clock.timers,
   });
   sender.setToken(TOKEN);
+  if (known) {
+    // The identity of the token is known (the tests of the identity pass known: false).
+    sender.noteIdentity(TOKEN, 'bot');
+  }
   if (cap) {
     sender.setCap(cap);
   }
@@ -54,7 +58,9 @@ async function make(t, { fs = memFs(), clock = testClock(), load = true, cap } =
 }
 
 const send = (ctx, key = A, room = ROOM_1, opts = {}) =>
-  drive(ctx.clock, ctx.sender.send(key, body(room), { budgetMs: 20_000, ...opts }));
+  drive(ctx.clock, ctx.sender.send(key, body(room), { budgetMs: 20_000, ...opts }), {
+    max: 10_000,
+  });
 
 test('the reservation is in /data before the message leaves', async (t) => {
   const ctx = await make(t);
@@ -181,9 +187,23 @@ test('a request that never left gives its slot back; one that may have left is n
   assert.deepEqual(await send(ctx), { result: 'not_sent', reason: 'ECONNREFUSED' });
   assert.equal(ctx.sender.window(ctx.clock.monotonic()).length, 0);
   ctx.webex.routes['POST /messages'] = { phase: 'no_answer', code: 'timeout' };
-  assert.deepEqual(await send(ctx), { result: 'unconfirmed', reason: 'timeout' });
+  assert.deepEqual(await send(ctx), { result: 'unconfirmed', reason: 'timeout', pauseMs: 60_000 });
   assert.equal(ctx.sender.window(ctx.clock.monotonic()).length, 1, 'counted');
   assert.equal(ctx.webex.posts().length, 2, 'no retry');
+});
+
+test('a message without an answer pauses its target (doubling), the others go on', async (t) => {
+  const ctx = await make(t);
+  ctx.webex.routes['POST /messages'] = (call) =>
+    call.body.roomId === ROOM_1 ? { phase: 'no_answer', code: 'timeout' } : reply(200, {});
+  const first = await send(ctx);
+  assert.deepEqual([first.result, first.pauseMs], ['unconfirmed', PAUSE.min]);
+  const again = await send(ctx);
+  assert.deepEqual([again.result, again.reason], ['not_sent', 'paused']);
+  assert.equal((await send(ctx, B, ROOM_2)).result, 'accepted', 'another target is not held');
+  assert.equal(ctx.webex.posts().length, 2, 'nothing left for the paused target');
+  await ctx.clock.advance(PAUSE.min + 100);
+  assert.equal((await send(ctx)).pauseMs, 2 * PAUSE.min, 'the pause doubles');
 });
 
 test('429, 423, 5xx and undocumented codes: unconfirmed, counted, paused (Retry-After kept)', async (t) => {
@@ -262,12 +282,136 @@ test('401: the token is refused, nothing more sent with it; a new token is alway
   assert.equal(ctx.webex.posts().length, 1);
   ctx.webex.routes['POST /messages'] = reply(200, {});
   ctx.sender.setToken(TOKEN_2);
+  ctx.sender.noteIdentity(TOKEN_2, 'bot');
   assert.equal((await send(ctx)).result, 'accepted');
   assert.equal(ctx.webex.calls.at(-1).token, TOKEN_2);
   const gap = ctx.webex.calls.at(-1).at - t0;
   assert.ok(gap < 2 * MIN_GAP_MS, `the refused attempt kept no slot (${gap} ms)`);
   await ctx.clock.advance(2_000);
   assert.equal(ctx.fs.state().token, undefined, 'the marks of the old token are gone from /data');
+});
+
+test('the identity is read before the first message, once per token', async (t) => {
+  const ctx = await make(t, { known: false });
+  assert.equal((await send(ctx)).result, 'accepted');
+  assert.equal((await send(ctx)).result, 'accepted');
+  assert.deepEqual(
+    ctx.webex.calls.map((c) => `${c.method} ${c.path}`),
+    ['GET /people/me', 'POST /messages', 'POST /messages'],
+  );
+  ctx.sender.setToken(TOKEN_2);
+  assert.equal((await send(ctx)).result, 'accepted');
+  assert.deepEqual(
+    ctx.webex.calls.slice(3).map((c) => `${c.method} ${c.path} ${c.token}`),
+    [`GET /people/me ${TOKEN_2}`, `POST /messages ${TOKEN_2}`],
+  );
+  assert.equal(ctx.sender.summary().used, 3, 'the identity is not counted in the cap');
+});
+
+test('the token of a person posts nothing; another token is tried; going back is read again', async (t) => {
+  const ctx = await make(t, { known: false });
+  ctx.webex.routes['GET /people/me'] = reply(200, { displayName: 'Louis', type: 'person' });
+  assert.deepEqual(await send(ctx), { result: 'not_sent', reason: 'person_token' });
+  assert.deepEqual(await send(ctx, B, ROOM_2), { result: 'not_sent', reason: 'person_token' });
+  assert.equal(ctx.webex.posts().length, 0);
+  assert.equal(ctx.webex.calls.length, 1, 'read once, the verdict is kept');
+  assert.equal(ctx.sender.window(ctx.clock.monotonic()).length, 0, 'no slot kept');
+  ctx.webex.routes['GET /people/me'] = reply(200, { displayName: 'Bot', type: 'bot' });
+  ctx.sender.setToken(TOKEN_2);
+  assert.equal((await send(ctx)).result, 'accepted');
+  // Back to the person token: read again, still refused.
+  ctx.webex.routes['GET /people/me'] = reply(200, { displayName: 'Louis', type: 'person' });
+  ctx.sender.setToken(TOKEN);
+  assert.equal((await send(ctx)).reason, 'person_token');
+  assert.equal(ctx.webex.posts().length, 1);
+});
+
+test('the token of a person keeps no slot and writes nothing to /data', async (t) => {
+  const ctx = await make(t);
+  ctx.sender.noteIdentity(TOKEN, 'person');
+  const writes = ctx.fs.writes;
+  const slot = ctx.sender.lastStart;
+  assert.equal((await send(ctx)).reason, 'person_token');
+  assert.equal(ctx.fs.writes, writes, 'no reservation written');
+  assert.equal(ctx.sender.lastStart, slot, 'no slot reserved');
+});
+
+test('a verdict "person" arriving while a message waits for its slot holds it', async (t) => {
+  const ctx = await make(t);
+  const first = ctx.sender.send(A, body(), { budgetMs: 20_000 });
+  const second = ctx.sender.send(B, body(ROOM_2), { budgetMs: 20_000 });
+  await settle();
+  ctx.sender.noteIdentity(TOKEN, 'person');
+  const outcomes = await drive(ctx.clock, Promise.all([first, second]), { max: 10_000 });
+  assert.equal(outcomes[1].reason, 'person_token');
+  assert.equal(ctx.webex.posts().length, 1);
+  assert.equal(
+    ctx.sender.window(ctx.clock.monotonic()).length,
+    1,
+    'its reservation was given back',
+  );
+});
+
+test('a person token left for another one is read again when it comes back', async (t) => {
+  const ctx = await make(t, { known: false });
+  ctx.webex.routes['GET /people/me'] = reply(200, { type: 'person' });
+  assert.equal((await send(ctx)).reason, 'person_token');
+  // Another token whose identity could not be read (5xx): the message goes, nothing is learnt.
+  ctx.webex.routes['GET /people/me'] = reply(503, {});
+  ctx.sender.setToken(TOKEN_2);
+  assert.equal((await send(ctx)).result, 'accepted');
+  // The first one comes back, now a bot's: read again, not refused from memory.
+  ctx.webex.routes['GET /people/me'] = reply(200, { type: 'bot' });
+  ctx.sender.setToken(TOKEN);
+  assert.equal((await send(ctx)).result, 'accepted');
+});
+
+test('an identity that cannot be read is not a refusal; a 401 on it is', async (t) => {
+  for (const [answer, result, reason] of [
+    [reply(403, {}), 'accepted', undefined],
+    [reply(200, undefined), 'accepted', undefined],
+    [{ phase: 'not_sent', code: 'ECONNREFUSED' }, 'accepted', undefined],
+    [reply(401, {}), 'not_sent', 'token_refused'],
+  ]) {
+    const ctx = await make(t, { known: false });
+    ctx.webex.routes['GET /people/me'] = answer;
+    const outcome = await send(ctx);
+    assert.deepEqual([outcome.result, outcome.reason], [result, reason], JSON.stringify(answer));
+    assert.equal(ctx.webex.posts().length, result === 'accepted' ? 1 : 0);
+  }
+});
+
+test('a slow identity read never holds a message past its budget', async (t) => {
+  const ctx = await make(t, { known: false });
+  ctx.webex.delayMs = 10_000;
+  const outcome = await drive(ctx.clock, ctx.sender.send(A, body(), { budgetMs: 3_500 }), {
+    max: 10_000,
+  });
+  assert.deepEqual(outcome, { result: 'not_sent', reason: 'busy' });
+  assert.equal(ctx.webex.posts().length, 0);
+});
+
+test('a token refused before a restart: another token, then the first again, is tried again', async (t) => {
+  const salt = '0123456789abcdef0123456789abcdef';
+  const fs = memFs();
+  fs.files.set('/data/state.json', JSON.stringify({ salt, sends: [] }));
+  const first = await make(t, { fs });
+  first.webex.routes['POST /messages'] = reply(401, {});
+  await send(first);
+  await drive(first.clock, first.store.stop());
+  const again = await make(t, { fs });
+  assert.equal(again.sender.isTokenRefused(), true, 'A is refused at start');
+  again.sender.setToken(TOKEN_2);
+  assert.equal(again.sender.isTokenRefused(), false, 'B is tried');
+  again.sender.noteIdentity(TOKEN_2, 'bot');
+  assert.equal((await send(again)).result, 'accepted');
+  again.sender.setToken(TOKEN);
+  assert.equal(again.sender.isTokenRefused(), false, 'A is tried again, not refused unseen');
+  again.webex.routes['POST /messages'] = reply(200, {});
+  again.sender.noteIdentity(TOKEN, 'bot');
+  assert.equal((await send(again)).result, 'accepted');
+  await again.clock.advance(2_000);
+  assert.equal(fs.state().token, undefined, 'the old marks are gone from /data');
 });
 
 test('a new token is tried even when its fingerprints match the refused one (in memory)', async (t) => {

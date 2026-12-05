@@ -128,8 +128,16 @@ const MUTANTS = [
     'no-answer-retried',
     [
       S,
-      "      return { result: 'unconfirmed', reason: answer.code };",
+      "      const pauseMs = this.pause(target, (target.step = nextStep(target.step)), done);\n      return { result: 'unconfirmed', reason: answer.code, pauseMs };",
       '      return this.send(key, message, { budgetMs: 20_000 });',
+    ],
+  ],
+  [
+    'no-answer-not-paused',
+    [
+      S,
+      'const pauseMs = this.pause(target, (target.step = nextStep(target.step)), done);',
+      'const pauseMs = 0;',
     ],
   ],
   ['pause-not-rechecked', [S, 'if (pausedNow > 0) {', 'if (false) {']],
@@ -200,6 +208,43 @@ const MUTANTS = [
       "if (answer.phase === 'answered' && answer.status >= 401 && answer.status <= 403) {",
     ],
   ],
+  [
+    'person-token-sends',
+    [
+      S,
+      "    if (this.isPersonToken()) {\n      return { result: 'not_sent', reason: 'person_token' };\n    }\n    const now",
+      '    const now',
+    ],
+  ],
+  [
+    'person-recheck-after-wait',
+    [
+      S,
+      "    if (this.isPersonToken()) {\n      unreserve();\n      return { result: 'not_sent', reason: 'person_token' };",
+      "    if (false) {\n      unreserve();\n      return { result: 'not_sent', reason: 'person_token' };",
+    ],
+  ],
+  [
+    'identity-not-read',
+    [
+      S,
+      'if (this.identityOf !== token) {\n      // The identity comes first',
+      'if (false) {\n      // The identity comes first',
+    ],
+  ],
+  [
+    'identity-verdict-ignored',
+    [S, "this.personToken = type === 'bot' ? undefined : token;", 'this.personToken = undefined;'],
+  ],
+  [
+    'person-verdict-kept-for-new-token',
+    [
+      S,
+      '      this.identityOf = undefined;\n      this.personToken = undefined;\n    }\n    this.token = token;',
+      '    }\n    this.token = token;',
+    ],
+  ],
+  ['old-token-marks-kept', [S, '!this.matchesMarks(this.token)\n    ) {', 'false\n    ) {']],
   ['person-token-accepted', [A, "if (me.type !== 'bot') {", 'if (false) {']],
   ['button-no-spacing', [A, 'if (now - this.lastButton < BUTTON_GAP_MS) {', 'if (false) {']],
   // App and configuration.
@@ -226,6 +271,18 @@ const MUTANTS = [
   ],
   ['person-id-as-room', [C, "if (type !== undefined && type !== 'ROOM') {", 'if (false) {']],
   ['oversized-parsed', [H, 'json: truncated ? undefined : parse(buffer),', 'json: parse(buffer),']],
+  [
+    'mention-not-neutralized',
+    [M, 'const body = neutralize(cleanText(text));', 'const body = cleanText(text);'],
+  ],
+  [
+    'title-mention-not-neutralized',
+    [
+      M,
+      "neutralize(cleanText(title).replace(/\\s+/g, ' ')).replaceAll",
+      "cleanText(title).replace(/\\s+/g, ' ').replaceAll",
+    ],
+  ],
   [
     'no-byte-cut',
     [M, 'const markdown = cutBytes(full, MAX_MESSAGE_BYTES);', 'const markdown = full;'],

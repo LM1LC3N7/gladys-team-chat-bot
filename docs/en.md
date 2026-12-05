@@ -47,6 +47,10 @@ account**: the bot sends them a 1:1 message (Webex creates the chat at the first
   go to this channel or to all channels): a 1:1 message to the user's address.
 
 Texts are cut at 4096 characters, and the whole message at 7000 bytes (Webex refuses more than 7439).
+Mentions are neutralized: `<@all>` and the like are posted as text and notify nobody (a zero-width space
+is inserted after the `<`), and the stars of a title are escaped. The rest of the Markdown goes as
+written: **links and images** (`![](url)`) are left to Webex, which shows them; a text fed by a sensor or
+another module should not be trusted blindly.
 Images (scene "Send a camera image") are not posted in this version: the text of such a message is.
 
 ## Limits and safety
@@ -56,13 +60,16 @@ Images (scene "Send a camera image") are not posted in this version: the text of
   **written to `/data` before** each message leaves; beyond the cap a message is not sent and the reason
   gives the wait. Reading the bot's identity or its spaces is not counted.
 - **`/data` unreadable, slow (over 1 s) or failing to write**: at most **2 messages per 24 h** leave in
-  that state (counted in memory), then nothing until `/data` works again. The status says so.
+  that state (counted in memory), then nothing until `/data` works again. The status says so. This
+  budget **starts again at 2 at each restart** of the integration (the memory is empty): three restarts
+  in a day with `/data` unreadable can let 6 messages go.
 - **No second attempt**: a message is sent once. If Webex does not answer, or answers 429, 423, 5xx or a
-  code its documentation does not describe as "not processed", it may have been posted: it is counted
-  and never sent again (no duplicates).
+  code its documentation does not describe as "not processed", it may have been posted: it is counted,
+  the target is paused (below) and it is never sent again (no duplicates).
 - One request at a time, two starts **500 ms apart at least**.
 - **Pauses, per target** (space or person): after a 429 or 423 the target waits for the `Retry-After`
-  delay; without it, and after a 5xx or an unexpected answer, 60 s doubling up to 1 h; always between
+  delay; without it, after a 5xx, an unexpected answer, or **a message that got no answer** (timeout,
+  connection cut after the body left), 60 s doubling up to 1 h; always between
   60 s and 6 h, kept across restarts, back to 60 s after a success. A target in trouble does not pause the
   others (the cap and the spacing stay common).
 - **403, 404** (bot removed from the space, unknown address): the target is refused for **24 h**; a new
@@ -72,6 +79,10 @@ Images (scene "Send a camera image") are not posted in this version: the text of
   token** saved in the configuration is tried at once; a successful **Test the bot** lifts it too. A 401
   or 403 when listing the spaces, a 403 on the identity, or an answer that cannot be read is "not read",
   never a refusal of the token.
+- **Token of a person**: before the first message (and at each new token) the integration reads the
+  identity of the token (`GET /people/me`, not counted in the cap). If it is not a bot's, nothing is
+  sent with it (the messages would be posted in a person's name), the status says so, and a new token is
+  tried at once; **Test the bot** says it as well. An identity that cannot be read does not block.
 - The buttons that read Webex run once every 5 s at most.
 - A message of Gladys must be answered within 5 s: the integration gives up at 3.5 s.
 

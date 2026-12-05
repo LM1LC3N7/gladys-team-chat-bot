@@ -200,6 +200,10 @@ export class ChatBotApp {
       await this.setStatus(false, T.statusTokenRefused);
       return;
     }
+    if (this.sender.isPersonToken()) {
+      await this.setStatus(false, T.statusPersonToken);
+      return;
+    }
     const summary = this.sender.summary(spaces.map((s) => (s.room.ok ? roomKey(s.room.id) : '')));
     const pauses = summary.spaces.map((s) => s.pausedMs).filter((ms) => ms > 0);
     if (pauses.length > 0) {
@@ -360,6 +364,8 @@ export class ChatBotApp {
     }
     this.sender.clearTokenRefusal();
     const name = cleanName(me.displayName) || '?';
+    // The identity is kept: the token of a person posts nothing, button or not.
+    this.sender.noteIdentity(answer.token, me.type);
     if (me.type !== 'bot') {
       await this.refreshStatus();
       return T.identityNotBot(name);

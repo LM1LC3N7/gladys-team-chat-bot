@@ -8,7 +8,7 @@ import { Store } from '../src/store.js';
 import { Sender } from '../src/sender.js';
 import { MIN_GAP_MS, STORE } from '../src/constants.js';
 import { measurePeriod, realClock, spyOn } from './kit/index.mjs';
-import { OK, ROOM_1, TOKEN, memFs, memoryLogger } from './helpers.js';
+import { OK, ROOM_1, TOKEN, memFs, memoryLogger, until } from './helpers.js';
 
 test('unreadable /data is read again every 10 s, never faster', async (t) => {
   const clock = realClock({ speed: 20 });
@@ -47,13 +47,14 @@ test('messages start 500 ms apart at least on the real clock, all persisted firs
     timers: clock.timers,
   });
   sender.setToken(TOKEN);
+  sender.noteIdentity(TOKEN, 'bot');
   t.after(async () => {
     sender.stop();
     await store.stop();
     clock.close();
   });
   store.start();
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await until(() => store.loaded, { what: '/data read' });
   assert.equal(store.loaded, true);
   const outcomes = await Promise.all(
     Array.from({ length: 5 }, () =>

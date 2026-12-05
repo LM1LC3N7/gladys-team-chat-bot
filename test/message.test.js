@@ -16,6 +16,21 @@ test('a title is a bold first line; an empty text throws', () => {
   assert.throws(() => buildMessage({ text: ' \u0007 ' }), { code: 'empty' });
 });
 
+test('mentions are neutralized in the text and the title; the stars of a title are escaped', () => {
+  const out = buildMessage({ text: 'Hi <@all> and <@personEmail:a@b.c>', title: '<@all> **x**' });
+  assert.ok(!out.markdown.includes('<@'), out.markdown);
+  assert.equal(
+    out.markdown.replaceAll('\u200b', ''),
+    '**<@all> \\*\\*x\\*\\***\n\nHi <@all> and <@personEmail:a@b.c>',
+  );
+  assert.equal(buildMessage({ text: 'a <@ b' }).markdown, 'a <\u200b@ b');
+  // Links and images are left to Webex as written.
+  assert.equal(
+    buildMessage({ text: '![](https://x.test/a.png) [a](https://x.test)' }).markdown,
+    '![](https://x.test/a.png) [a](https://x.test)',
+  );
+});
+
 test('long texts: cut at 4096 characters, the message under the Webex byte limit', () => {
   const long = buildMessage({ text: 'a'.repeat(5000) });
   assert.equal(Array.from(long.markdown).length, MAX_TEXT_CHARS);

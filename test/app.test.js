@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { ACTIONS, BUTTON_GAP_MS, SCENE_ACTIONS } from '../src/constants.js';
 import { settle } from './kit/index.mjs';
 import {
+  BOT_ME,
   CONFIG,
   EMAIL,
   ROOM_1,
@@ -46,6 +47,7 @@ test('the scene action: unknown or unset space, empty text, refused message', as
   ctx.webex.routes['POST /messages'] = { phase: 'no_answer', code: 'timeout' };
   const unsure = await scene(ctx, { space: 'space_1', text: 'x' });
   assert.deepEqual(unsure.data.outputs, { status: 'unconfirmed' });
+  await ctx.clock.advance(61_000); // the target rests after a message without an answer
   ctx.webex.routes['POST /messages'] = reply(403, { message: 'not a member' });
   const refused = await scene(ctx, { space: 'space_1', text: 'x' });
   assert.equal(refused.success, false);
@@ -108,18 +110,53 @@ test('test button: checks the token, posts one test per space, lifts refusals', 
   // Not faster than every 5 s.
   const again = await run(ctx, ctx.gladys.fake.action(ACTIONS.TEST));
   assert.match(again.data.message.en, /try again in/);
-  assert.equal(ctx.webex.calls.filter((c) => c.path === '/people/me').length, 1);
+  // One read before the first message, one for the button; the second click read nothing.
+  assert.equal(ctx.webex.calls.filter((c) => c.path === '/people/me').length, 2);
   await ctx.clock.advance(BUTTON_GAP_MS);
   await run(ctx, ctx.gladys.fake.action(ACTIONS.TEST));
-  assert.equal(ctx.webex.calls.filter((c) => c.path === '/people/me').length, 2);
+  assert.equal(ctx.webex.calls.filter((c) => c.path === '/people/me').length, 3);
 });
 
 test('test button with the token of a person: said, and no test message', async (t) => {
   const ctx = await setup(t);
   ctx.webex.routes['GET /people/me'] = reply(200, { displayName: 'Louis', type: 'person' });
   const ack = await run(ctx, ctx.gladys.fake.action(ACTIONS.TEST));
-  assert.match(ack.data.message.en, /token of a person/);
+  assert.match(
+    ack.data.message.en,
+    /token of a person \("Louis"\), not of a bot: messages would be posted/,
+  );
+  assert.doesNotMatch(ack.data.message.en, /bot "Louis"|Nothing sent/);
   assert.equal(ctx.webex.posts().length, 0);
+});
+
+test('S1: the token of a person is refused for good, button or not; a new token is tried', async (t) => {
+  const ctx = await setup(t);
+  ctx.webex.routes['GET /people/me'] = reply(200, { displayName: 'Louis', type: 'person' });
+  // Without any click: the identity is read before the first message.
+  const first = await scene(ctx, { space: 'space_1', text: 'x' });
+  assert.equal(first.success, false);
+  assert.match(first.error, /Nothing sent: this is the token of a person, not of a bot/);
+  assert.equal(ctx.webex.posts().length, 0, 'nothing posted in the name of a person');
+  const asked = ctx.webex.calls.filter((c) => c.path === '/people/me').length;
+  assert.equal(asked, 1);
+  const second = await message(ctx, { email: EMAIL });
+  assert.equal(second.success, false);
+  assert.equal(ctx.webex.calls.filter((c) => c.path === '/people/me').length, 1, 'read once');
+  assert.equal(ctx.gladys.fake.connectionStatus.connected, false);
+  assert.match(ctx.gladys.fake.connectionStatus.message.en, /token is the one of a person/);
+  // The test button says it too, and the token stays refused.
+  const button = await run(ctx, ctx.gladys.fake.action(ACTIONS.TEST));
+  assert.match(button.data.message.en, /token of a person/);
+  assert.equal((await scene(ctx, { space: 'space_1', text: 'x' })).success, false);
+  assert.equal(ctx.webex.posts().length, 0);
+  // A new token is always tried (here, a bot).
+  ctx.webex.routes['GET /people/me'] = reply(200, { displayName: 'Bot', type: 'bot' });
+  await ctx.gladys.fake.configUpdated({ ...CONFIG, bot_token: TOKEN_2 });
+  const ok = await scene(ctx, { space: 'space_1', text: 'x' });
+  assert.equal(ok.success, true);
+  assert.equal(ctx.webex.posts().length, 1);
+  assert.equal(ctx.webex.posts()[0].token, TOKEN_2);
+  assert.equal(ctx.gladys.fake.connectionStatus.connected, true);
 });
 
 test('401 on the identity refuses the token; a new token saved is tried', async (t) => {
@@ -132,6 +169,7 @@ test('401 on the identity refuses the token; a new token saved is tried', async 
   const blocked = await scene(ctx, { space: 'space_1', text: 'x' });
   assert.match(blocked.error, /Nothing sent: the bot token was refused/);
   assert.equal(ctx.webex.posts().length, 0);
+  ctx.webex.routes['GET /people/me'] = BOT_ME;
   await ctx.gladys.fake.configUpdated({ ...CONFIG, bot_token: TOKEN_2 });
   await settle();
   assert.equal(ctx.gladys.fake.connectionStatus.connected, true);

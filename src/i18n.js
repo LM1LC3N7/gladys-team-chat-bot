@@ -70,6 +70,10 @@ export function describe(outcome, cap, kind = 'space') {
         en: `the bot token was refused by Webex; ${TOKEN_LIFT.en}`,
         fr: `le jeton du bot a été refusé par Webex ; ${TOKEN_LIFT.fr}`,
       },
+      person_token: {
+        en: 'this is the token of a person, not of a bot; create a bot and save its token',
+        fr: 'c’est le jeton d’une personne, pas d’un bot ; créez un bot et enregistrez son jeton',
+      },
       refused: {
         en: `Webex refused this target (bot not in the space, or unknown address); ${lift.en}`,
         fr: `Webex a refusé cette cible (bot absent de l’espace, ou adresse inconnue) ; ${lift.fr}`,
@@ -98,13 +102,13 @@ export function describe(outcome, cap, kind = 'space') {
     return { en: `Nothing sent: ${why.en}.`, fr: `Rien envoyé : ${why.fr}.` };
   }
   if (result === 'unconfirmed') {
+    const pause = duration(outcome.pauseMs);
     if (outcome.status === undefined) {
       return {
-        en: `Sent, without an answer from Webex in time (${reason}); it may still be posted. Not sent again.`,
-        fr: `Envoyé, sans réponse de Webex à temps (${reason}) ; il est peut-être publié. Pas renvoyé.`,
+        en: `Sent, without an answer from Webex in time (${reason}); it may still be posted. Not sent again; this target is used again in ${pause.en}.`,
+        fr: `Envoyé, sans réponse de Webex à temps (${reason}) ; il est peut-être publié. Pas renvoyé ; cette cible est réutilisée dans ${pause.fr}.`,
       };
     }
-    const pause = duration(outcome.pauseMs);
     const what =
       reason === 'throttled'
         ? { en: 'Webex asks to slow down', fr: 'Webex demande de ralentir' }
@@ -168,6 +172,10 @@ export const T = {
     en: `Webex refused the bot token: ${TOKEN_LIFT.en}.`,
     fr: `Webex a refusé le jeton du bot : ${TOKEN_LIFT.fr}.`,
   },
+  statusPersonToken: {
+    en: 'The token is the one of a person, not of a bot: nothing is sent with it. Create a bot on developer.webex.com and save its token.',
+    fr: 'Le jeton est celui d’une personne, pas d’un bot : rien n’est envoyé avec lui. Créez un bot sur developer.webex.com et enregistrez son jeton.',
+  },
   ready: (cap, spaces, summary) => {
     const notes = { en: '', fr: '' };
     spaces.forEach((space, i) => {
@@ -191,8 +199,10 @@ export const T = {
       notes.fr += ` ${summary.persons.refused} adresse(s) personnelle(s) refusée(s) par Webex : rien ne leur est envoyé pendant 24 h.`;
     }
     if (summary.fallback) {
-      notes.en += ' /data is not readable yet: at most 2 messages per 24 h until it is.';
-      notes.fr += ' /data n’est pas encore lisible : 2 messages par 24 h au plus en attendant.';
+      notes.en +=
+        ' /data is not readable yet: at most 2 messages per 24 h until it is (counted again from 0 at each restart).';
+      notes.fr +=
+        ' /data n’est pas encore lisible : 2 messages par 24 h au plus en attendant (compte remis à 0 à chaque redémarrage).';
     }
     const count = spaces.filter((s) => s.room.ok).length;
     return {
@@ -216,8 +226,8 @@ export const T = {
     fr: `Jeton accepté par Webex : bot « ${name} ».`,
   }),
   identityNotBot: (name) => ({
-    en: `Token accepted by Webex, but it is the token of a person ("${name}"), not of a bot: messages would be posted in their name. Create a bot and use its token.`,
-    fr: `Jeton accepté par Webex, mais c’est le jeton d’une personne (« ${name} »), pas d’un bot : les messages seraient publiés en son nom. Créez un bot et utilisez son jeton.`,
+    en: `Token accepted by Webex, but it is the token of a person ("${name}"), not of a bot: messages would be posted in their name. Nothing is sent with it: create a bot and use its token.`,
+    fr: `Jeton accepté par Webex, mais c’est le jeton d’une personne (« ${name} »), pas d’un bot : les messages seraient publiés en son nom. Rien n’est envoyé avec lui : créez un bot et utilisez son jeton.`,
   }),
   identityRefused: (status) => ({
     en: `Webex refused the bot token (HTTP ${status}): create a new token on the bot page and save it in the configuration. Nothing is sent with this one.`,

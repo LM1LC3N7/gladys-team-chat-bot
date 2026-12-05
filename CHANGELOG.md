@@ -21,3 +21,14 @@ the notes of the version's GitHub Release.
   leaves; 2 messages per 24 h at most while `/data` cannot keep the count. No second attempt of a message
   that may have left; pauses (429, 423, 5xx) and refusals (403, 404) per target; a token refused by
   Webex (401) is not used until a new one is saved or a test succeeds.
+- The token of a person (not a bot) is refused: its identity is read before the first message and at
+  each new token; nothing is sent with it, and the status says so.
+
+### Changed
+
+- A message that got no answer from Webex now pauses its target (60 s doubling to 1 h), like a 5xx.
+- Mentions (`<@all>`, `<@personEmail:...>`) in a scene text or title are neutralized; the stars of a
+  title are escaped. Links and images in the text are left to Webex.
+- A token refused before a restart is tried again when it comes back after another one.
+- The fallback budget (2 messages per 24 h while `/data` is unreadable) starts again at each restart:
+  said in the docs and the status.

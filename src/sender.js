@@ -11,7 +11,11 @@
 //     refusal (403, 404) that keeps it unused for 24 h unless the test button
 //     lifts it. One target in trouble never holds the others;
 //   - the token: a 401 on the identity or on a message marks it refused;
-//     nothing is sent with it until a new token or a successful test;
+//     nothing is sent with it until a new token or a successful test. Its
+//     identity (GET /people/me, not counted) is read before the first message
+//     and at each new token: the token of a person is refused too, in memory,
+//     until another token is saved. An identity that cannot be read is not a
+//     refusal (the message goes);
 //   - never a second attempt of a request that may have been posted: there
 //     is no retry at all.
 // Decisions read the monotonic clock once; the wall clock only dates /data.
@@ -37,6 +41,7 @@ import {
   REFUSAL_MS,
   REQUEST_TIMEOUT_MS,
   SAVE_BUDGET_MS,
+  IDENTITY_BUDGET_MS,
 } from './constants.js';
 
 const defaultTimers = { setTimeout, clearTimeout };
@@ -98,6 +103,11 @@ export class Sender {
     this.refusedToken = undefined;
     /** Fingerprints of the refused token read from /data (or written to it). */
     this.tokenMarks = undefined;
+    /** The token whose identity was read (or given up on), and the one found to be a person's. */
+    this.identityOf = undefined;
+    this.personToken = undefined;
+    /** The identity read in flight: { token, promise }. */
+    this.verifying = undefined;
     this.stopped = false;
     this.sleeps = new Set();
     /** Called after /data was read (the app refreshes its status). */
@@ -124,6 +134,11 @@ export class Sender {
 
   /** The token of the configuration (undefined when not usable). */
   setToken(token) {
+    if (token !== this.token) {
+      // A new token: its identity is read again, whatever was learnt before.
+      this.identityOf = undefined;
+      this.personToken = undefined;
+    }
     this.token = token;
     if (this.refusedToken !== undefined && token !== this.refusedToken) {
       // Another value than the one refused in this run: always tried.
@@ -131,6 +146,85 @@ export class Sender {
       this.tokenMarks = undefined;
       this.save();
     }
+    this.dropStaleTokenMarks();
+  }
+
+  /**
+   * The marks read from /data belong to the token refused before the restart.
+   * Another token (not matching both fingerprints) is tried and the marks are
+   * forgotten: going back to the first one later is tried again, not refused
+   * without a request.
+   */
+  dropStaleTokenMarks() {
+    if (
+      this.refusedToken === undefined &&
+      this.tokenMarks &&
+      this.salt &&
+      this.token !== undefined &&
+      !this.matchesMarks(this.token)
+    ) {
+      this.tokenMarks = undefined;
+      this.save();
+    }
+  }
+
+  matchesMarks(token) {
+    const fp = this.tokenFingerprints(token);
+    return fp.a === this.tokenMarks.a && fp.b === this.tokenMarks.b;
+  }
+
+  isPersonToken() {
+    return this.token !== undefined && this.personToken === this.token;
+  }
+
+  /** What the identity of `token` says; ignored when the configuration moved on. */
+  noteIdentity(token, type) {
+    if (token === undefined || token !== this.token) {
+      return;
+    }
+    this.identityOf = token;
+    this.personToken = type === 'bot' ? undefined : token;
+  }
+
+  /**
+   * Reads GET /people/me once for the current token (not counted in the cap).
+   * Resolves { ok: true } when the identity is known or given up on (403,
+   * unreadable answer: not a refusal), { ok: false } when it could not be
+   * tried in time (busy, stopped); a 401 refuses the token.
+   */
+  verifyIdentity(budgetMs) {
+    const token = this.token;
+    if (token === undefined || this.identityOf === token) {
+      return Promise.resolve({ ok: true });
+    }
+    if (this.verifying?.token === token) {
+      return this.verifying.promise;
+    }
+    const promise = (async () => {
+      const answer = await this.read('/people/me', { budgetMs });
+      if (answer.phase === 'not_sent' && ['busy', 'stopped'].includes(answer.code)) {
+        return { ok: false };
+      }
+      if (token === this.token && answer.phase === 'answered') {
+        const json = !answer.truncated && answer.status < 300 ? answer.json : undefined;
+        if (answer.status === 401) {
+          this.markTokenRefused(token);
+        } else if (json && typeof json === 'object') {
+          this.noteIdentity(token, json.type);
+        } else if (answer.status < 500) {
+          // 403, unreadable body: not a refusal of the token, not read again.
+          this.noteIdentity(token, 'bot');
+        }
+        // A 5xx or no answer: the message goes, the identity is read at the next one.
+      }
+      return { ok: true };
+    })().finally(() => {
+      if (this.verifying?.promise === promise) {
+        this.verifying = undefined;
+      }
+    });
+    this.verifying = { token, promise };
+    return promise;
   }
 
   isTokenRefused() {
@@ -143,8 +237,7 @@ export class Sender {
     if (!this.tokenMarks || !this.salt) {
       return false;
     }
-    const fp = this.tokenFingerprints(this.token);
-    return fp.a === this.tokenMarks.a && fp.b === this.tokenMarks.b;
+    return this.matchesMarks(this.token);
   }
 
   markTokenRefused(token) {
@@ -186,6 +279,7 @@ export class Sender {
       this.tokenMarks = this.tokenFingerprints(this.refusedToken);
     } else {
       this.tokenMarks = state.token;
+      this.dropStaleTokenMarks();
     }
     for (const target of this.targets.values()) {
       this.adopt(target, now, wall);
@@ -449,22 +543,43 @@ export class Sender {
    * Posts `message` (the JSON body of POST /messages, with its roomId or
    * toPersonEmail) to the target `key` within `budgetMs`. Resolves, never rejects:
    *   { result: 'accepted', status }
-   *   { result: 'not_sent', reason: token_refused|refused|paused|cap|storage|busy|stopped|<network code>, waitMs? }
+   *   { result: 'not_sent', reason: token_refused|person_token|refused|paused|cap|storage|busy|stopped|<network code>, waitMs? }
    *   { result: 'rejected', reason: token_refused|refused|bad_request, status }
-   *   { result: 'unconfirmed', reason: throttled|server_error|unexpected|<network code>, status?, pauseMs? }
+   *   { result: 'unconfirmed', reason: throttled|server_error|unexpected|<network code, no answer>, status?, pauseMs }
    * `bypassRefusal`: the test button may try a refused target again.
    */
   async send(key, message, { budgetMs, bypassRefusal = false }) {
     const target = this.target(key);
     const token = this.token;
-    const now = this.monotonic();
-    const deadline = now + budgetMs;
+    const begun = this.monotonic();
+    const deadline = begun + budgetMs;
     if (this.stopped) {
       return { result: 'not_sent', reason: 'stopped' };
     }
     if (token === undefined || this.isTokenRefused()) {
       return { result: 'not_sent', reason: 'token_refused' };
     }
+    if (this.identityOf !== token) {
+      // The identity comes first: the token of a person never posts.
+      const limit = budgetMs - MIN_REQUEST_MS;
+      const read = await Promise.race([
+        this.verifyIdentity(Math.min(IDENTITY_BUDGET_MS, Math.floor(budgetMs / 2))),
+        this.sleep(limit).then(() => ({ ok: false })),
+      ]);
+      if (this.stopped) {
+        return { result: 'not_sent', reason: 'stopped' };
+      }
+      if (this.token !== token || this.isTokenRefused()) {
+        return { result: 'not_sent', reason: 'token_refused' };
+      }
+      if (!read.ok && this.identityOf !== token) {
+        return { result: 'not_sent', reason: 'busy' };
+      }
+    }
+    if (this.isPersonToken()) {
+      return { result: 'not_sent', reason: 'person_token' };
+    }
+    const now = this.monotonic();
     if (!bypassRefusal && this.isRefused(target, now)) {
       return { result: 'not_sent', reason: 'refused' };
     }
@@ -511,6 +626,10 @@ export class Sender {
       unreserve();
       return { result: 'not_sent', reason: 'token_refused' };
     }
+    if (this.isPersonToken()) {
+      unreserve();
+      return { result: 'not_sent', reason: 'person_token' };
+    }
     if (!bypassRefusal && this.isRefused(target, at)) {
       unreserve();
       return { result: 'not_sent', reason: 'refused' };
@@ -533,7 +652,10 @@ export class Sender {
       return { result: 'not_sent', reason: answer.code };
     }
     if (answer.phase !== 'answered') {
-      return { result: 'unconfirmed', reason: answer.code };
+      // The body left, no answer came: it may have been posted. Counted,
+      // never sent again, and the target rests like after a 5xx.
+      const pauseMs = this.pause(target, (target.step = nextStep(target.step)), done);
+      return { result: 'unconfirmed', reason: answer.code, pauseMs };
     }
     const { status, trackingId } = answer;
     if (status >= 200 && status < 300) {

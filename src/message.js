@@ -26,6 +26,15 @@ export function cleanText(value) {
   );
 }
 
+/**
+ * Webex notifies on `<@all>`, `<@personEmail:...>`: a zero-width space after
+ * the `<` keeps the text and drops the mention. (Links and images are left to
+ * Webex.)
+ */
+export function neutralize(text) {
+  return text.replaceAll('<@', '<\u200b@');
+}
+
 /** Cuts to `max` characters (code points, never half an emoji), "…" at the end. */
 export function cut(text, max) {
   const chars = Array.from(text);
@@ -56,13 +65,17 @@ export function cutBytes(text, max) {
  * after cleaning. Returns { markdown, cut } (cut: the text was shortened).
  */
 export function buildMessage({ text, title }) {
-  const body = cleanText(text);
+  const body = neutralize(cleanText(text));
   if (!body) {
     const err = new Error('empty text');
     err.code = 'empty';
     throw err;
   }
-  const head = cut(cleanText(title).replace(/\s+/g, ' '), MAX_TITLE_CHARS);
+  // Its own stars would break the bold of the title: escaped.
+  const head = cut(
+    neutralize(cleanText(title).replace(/\s+/g, ' ')).replaceAll('*', '\\*'),
+    MAX_TITLE_CHARS,
+  );
   const short = cut(body, MAX_TEXT_CHARS);
   const full = head ? `**${head}**\n\n${short}` : short;
   const markdown = cutBytes(full, MAX_MESSAGE_BYTES);
