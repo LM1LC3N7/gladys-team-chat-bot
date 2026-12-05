@@ -10,6 +10,8 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-05
+
 ### Added
 
 - A Webex bot of yours posts in up to three spaces of the configuration (scene action "Send to a Webex
@@ -32,3 +34,6 @@ the notes of the version's GitHub Release.
 - A token refused before a restart is tried again when it comes back after another one.
 - The fallback budget (2 messages per 24 h while `/data` is unreadable) starts again at each restart:
   said in the docs and the status.
+
+[Unreleased]: https://github.com/LM1LC3N7/gladys-team-chat-bot/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/LM1LC3N7/gladys-team-chat-bot/releases/tag/v0.1.1

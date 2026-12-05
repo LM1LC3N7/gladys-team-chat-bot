@@ -1,6 +1,6 @@
 {
   "name": "gladys-team-chat-bot",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "A team chat bot for Gladys Assistant: a Webex bot of yours posts scene messages and alerts in the spaces you choose, send only. Unofficial, not affiliated with Cisco.",
   "type": "module",
