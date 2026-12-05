@@ -1,84 +1,59 @@
 # CLAUDE.md
 
-Project rules for coding assistants (Claude Code reads this file) and for human
-contributors.
+Project rules for coding assistants (Claude Code reads this file) and for human contributors.
 
 ## What this is
 
-A Gladys Assistant **external integration**: a Node.js service (Node 22+, ESM,
-no build step) that runs in its own sandboxed Docker container and talks to
-Gladys through
-[`@gladysassistant/integration-sdk`](https://github.com/GladysAssistant/integration-sdk-js),
-its only runtime dependency. It started from the official JavaScript template.
+A Gladys Assistant **external integration** (Node.js 22+, ESM, no build step) in its own sandboxed Docker
+container, talking to Gladys through
+[`@gladysassistant/integration-sdk`](https://github.com/GladysAssistant/integration-sdk-js), its only
+runtime dependency. A send-only team chat bot on the Webex REST API (the user's own bot token).
 
 ## Commands
 
 ```bash
 npm install
-npm test                                  # node --test, the built-in runner
-node --test test/devices.test.js          # one file
-node --test --test-name-pattern "plug"    # tests whose name matches
-npm run lint                              # ESLint
-npm run format:check                      # Prettier, as the CI runs it
-npm run format                            # Prettier, fix in place
+npm test                                  # node --test --test-timeout=60000
+npm run lint && npm run format:check
+node scripts/mutants.mjs [names...]       # mutants of the guards, in a private copy
 npx github:GladysAssistant/integration-store .   # store admission checks
 ```
-
-The CI (`.github/workflows/ci.yml`) runs `format:check`, `lint` and `test` on
-Node 22 and 24, and builds the Docker image: run the three commands before
-pushing.
 
 ## Architecture
 
 ```
-index.js                          SDK wiring only: handlers registered before connect()
-src/devices/index.js              registry of the device blueprints + dispatch helpers
-src/devices/<type>.js             one device type per file (buildDevice, onPoll, onSetValue...)
-src/scenes.js                     scene action handlers (manifest `scene_actions`)
-src/widgets.js                    dashboard widget handlers (manifest `widgets`)
-src/config.js                     DEFAULT_CONFIG (mirrors the manifest defaults) + normalization
-src/weather.js                    example driver (Open-Meteo)
-gladys-assistant-integration.json manifest: name, config_schema, actions, image...
-docs/en.md, docs/fr.md            user documentation, re-hosted by Gladys (mandatory)
-test/                             node --test, against the SDK's fake Gladys (integration-sdk/testing)
-.github/scripts/release.mjs       release helpers (manifest bump, changelog), tested in test/
+index.js            SDK wiring only (src/handlers.js registers the handlers)
+src/app.js          ChatBotApp: configuration, status, scene action, messages, buttons
+src/sender.js       every request: 24 h cap written before sending, fallback budget, spacing,
+                    pauses, refusals, refused token, no retry
+src/http.js         one HTTPS request to webexapis.com: not_sent / no_answer / answered
+src/message.js      the Markdown, text cleaning and cuts (characters, bytes)
+src/config.js       configuration checks (token, space ids, e-mail)
+src/store.js        /data/state.json (no token, id, address or text ever); persist() before a send
+src/i18n.js         user texts (en, fr)
+test/kit/           parts of gladys-testkit (loopback servers, clocks)
+scripts/cover.mjs   cover.png (no logo); scripts/mutants.mjs: mutation run
 ```
 
 ## Rules
 
-- **External ids are forever.** Build them with
-  `gladys.externalIds(type, platformId)`, `platformId` being the unique id the
-  platform gives the device (serial, cloud id, MAC), never a label. Gladys keys
-  devices, their history, scenes and dashboards on them: changing one creates a
-  new device and orphans the old one. The same goes for every key users store:
-  manifest `config_schema`, `actions`, widget and scene keys, feature keys.
-- **Every feature carries `name`, `min`, `max`, `read_only` and
-  `has_feedback`**, even where they mean nothing: Gladys stores them NOT NULL.
-  `min`/`max` are `0`/`1` for a binary feature, the real range for a numeric
-  one, `0`/`0` for a feature without a range (text, image...). A missing one
-  can pass the publication on a core that does not check it, then fail when
-  the user clicks "Add" (HTTP 422 `t_device_feature.min cannot be null`). The
-  SDK's fake Gladys refuses it on publication, and `test/devices.test.js`
-  checks them.
-- **The container rootfs is read-only.** Write only under `/data`, the one
-  writable volume. Never log tokens, passwords or API keys.
-- **Versions belong to the Release workflow** (Actions → Release). Never edit
-  `version` in `package.json` or in the manifest, nor the `docker_image` tag,
-  by hand — except on the README's hand-pushed tag path, which bumps all three
-  together before tagging. `test/manifest.test.js` checks they agree.
-- **Changelog.** Every user-visible change adds a line under `## [Unreleased]`
-  in `CHANGELOG.md` (`### Added`, `Changed`, `Fixed`, `Removed`, `Security`).
-  Never write a version heading: the Release workflow moves the section, and it
-  becomes the notes of the GitHub Release.
-- **Manifest.** Texts are multi-language objects `{ "en": ..., "fr": ... }`:
-  `label`, `description` and `placeholder` alike, never a plain string. The
-  catalog `description` holds 10 to 100 characters per language. A field the
-  older cores do not know needs a higher `gladys_version` minimum
-  (`categories`: 4.86.0; `widgets`, `scene_triggers`, `scene_actions`,
-  `type: "provider"`: 5.1.0). `test/manifest.test.js` ties the manifest to the
-  code (defaults, action, scene and widget handlers): change both sides
-  together.
-- **User-facing text** is bilingual (English and French): action messages,
-  manifest texts, and `docs/en.md` / `docs/fr.md`, kept in sync.
-- **Style.** Prettier formats, ESLint catches mistakes. Comments explain why,
-  in English. Tests never touch the network.
+- **No Cisco trademark** in the name, the logo, the repository name (Webex terms § 4.3); "Webex" only as
+  a reference in texts, with the non-affiliation notice. No logo on the cover.
+- **The token is a secret**: never in a log, a status, an error, `/data`. E-mail addresses and space ids
+  are not logged either (`Sender.ref()` or "space N").
+- **The cap is counted before sending**: the reservation reaches `/data` (`Store.persist`, 1 s) or the
+  message uses the fallback budget of 2 per 24 h. Never a second attempt of a request that may have
+  left; only `not_sent` gives the slot back.
+- Only the identity route (`GET /people/me`) and `POST /messages` may refuse the token on a 401.
+- **No send without a scene action, a Gladys message or the test button**; nothing is received.
+- Decisions read the monotonic clock once (`monotonic()`); the wall clock only dates `/data`.
+- `/data` unreadable is not empty: never overwritten before a read succeeded; nothing waits for it
+  longer than its budget; `stop()` waits 2 s at most.
+- **Keys are forever**: `bot_token`, `space_1_id`…`space_3_name`, `max_messages_per_day`, `email`
+  (contact), `test_bot`, `list_spaces`, `send_to_space` and its fields and output.
+- **Versions**: 0.1.0 by hand before the first release, then the Release workflow only. Never a version
+  written in `src/` or in a test (read `package.json`).
+- **Changelog**: every user-visible change under `## [Unreleased]`.
+- **User-facing text** in English and French: manifest, `src/i18n.js`, `docs/en.md` / `docs/fr.md`.
+  The token is described as kept by Gladys in its database, never shown again, sent only to Webex.
+- Comments explain why, in English. Tests never reach Webex; test tokens are built at run time.

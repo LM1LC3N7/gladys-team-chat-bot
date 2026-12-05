@@ -1,61 +1,111 @@
-# Demo Devices Template
+# Team chat bot for Gladys (Webex)
 
-This is the user documentation of the integration. Gladys re-hosts this file
-and shows a permanent **Documentation** link to it in the Configuration screen
-(in the user's language, with English as the fallback) — it is when
-configuring that the user needs it most. Keep the short onboarding hints in
-the `section` blocks of the manifest `config_schema`; put the long
-step-by-step (screenshots, troubleshooting…) here.
+Unofficial integration, not affiliated with nor endorsed by Cisco. Webex and Cisco are trademarks of
+Cisco Systems, Inc.; the name of this integration does not use them (Webex developer terms, section 4.3)
+and it has no logo for that reason. **Never tested with a real Webex account**: it follows the Webex REST
+API documentation, and its tests run against a fake server built from that documentation. Feedback
+welcome on the Gladys forum.
 
-## What you get
+A Webex **bot of yours** posts the messages of your scenes in the spaces you choose, and the messages
+Gladys addresses to you in a 1:1 chat. **Send only**: the integration reads nothing from Webex; a message
+written to the bot never reaches Gladys.
 
-Six demo devices show up after installation: a weather station (real data
-from Open-Meteo), a switch, a dimmable light, a smart plug with power
-metering, a motion sensor and a camera.
+## What you need
+
+1. A Webex account (free accounts work).
+2. A **bot**: on [developer.webex.com](https://developer.webex.com/my-apps/new/bot), sign in, then **My
+   Webex Apps** > **Create a Bot**: a name, a username (its address ends in `@webex.bot`), an icon. Free,
+   created at once.
+3. Copy the **Bot Access Token** shown then (it is shown once; **Regenerate Access Token** on the bot
+   page makes a new one and the old one stops working).
+
+The token is a **secret**: whoever has it posts as your bot. It is kept by Gladys in its database, never
+shown again, sent only to Webex. The integration never writes it in its logs, its status, nor in `/data`.
 
 ## Configuration
 
-1. Open the **Configuration** tab of the integration.
-2. Set the **latitude** and **longitude** the demo weather station should
-   observe (they default to Paris), and pick your temperature unit.
-   The **refresh interval** sets how often the weather station and the
-   plug's power are read: every 5 minutes by default, every minute at most.
-3. Save: the devices appear in the **Discovery** tab, ready to be added.
+1. Paste the token in **Bot token**, save.
+2. In Webex, add the bot to each space where it should post (add people > its `@webex.bot` address).
+3. Click **List the bot's spaces**: it shows the spaces the bot is in (25 at most, most recent first)
+   with their id. Copy an id into **Space 1: id** (and 2, 3 if you want), give it a name for yourself,
+   save.
+4. Click **Test the bot**: it checks the token with Webex (and that it is the token of a bot, not of a
+   person) and posts one test message in each space set.
 
-The **Prefer the local connection** toggle drives the demo plug: it reports
-the channel it actually uses as a badge (local or cloud), with an orange dot
-when it runs degraded (local refused, cloud fallback).
+Each Gladys user who wants the messages addressed to them puts their **Webex e-mail address** in **My
+account**: the bot sends them a 1:1 message (Webex creates the chat at the first message).
 
-## Actions
+## What is posted
 
-- **Test the weather provider** — performs a live request to Open-Meteo and
-  shows the current temperature and humidity under the button.
-- **Identify a device** — pick one of your devices in the list and it will
-  signal itself (the demo light "blinks" in the logs).
+- The scene action **Send to a Webex space**: a space (1, 2 or 3 of the configuration, nowhere else), a
+  text in Markdown and an optional title (a bold first line). Its output `status` is `accepted` (Webex
+  accepted it) or `unconfirmed` (the message left but Webex did not answer in time, or answered with an
+  error such as 429 or 5xx: it may or may not be posted). When nothing was posted (cap reached, pause,
+  refused space or token, network down…), the action fails with the reason in the scene log, and the
+  scene goes on.
+- The scene action **Send a message** and the system messages of Gladys (when the administrator lets them
+  go to this channel or to all channels): a 1:1 message to the user's address.
 
-## Scenes
+Texts are cut at 4096 characters, and the whole message at 7000 bytes (Webex refuses more than 7439).
+Images (scene "Send a camera image") are not posted in this version: the text of such a message is.
 
-The integration adds its own cards to the scene editor (Gladys 5.1 or
-later), under the **Integrations** category:
+## Limits and safety
 
-- **Motion detected** (trigger) — starts the scene when a demo motion sensor
-  sees something move. Optionally pick the sensor and what moved (person,
-  animal); left empty, any detection matches. The following actions can
-  read what moved with `{{triggerEvent.data.target}}`.
-- **Identify a device** (action) — makes the chosen device signal itself.
-  It returns whether the device could signal itself, so the following
-  actions can depend on it.
+- **Messages per 24 hours** (configuration, 50 by default, 1 to 500): all the messages of the integration
+  together (spaces, personal messages, test messages), counted over the last 24 hours. The count is
+  **written to `/data` before** each message leaves; beyond the cap a message is not sent and the reason
+  gives the wait. Reading the bot's identity or its spaces is not counted.
+- **`/data` unreadable, slow (over 1 s) or failing to write**: at most **2 messages per 24 h** leave in
+  that state (counted in memory), then nothing until `/data` works again. The status says so.
+- **No second attempt**: a message is sent once. If Webex does not answer, or answers 429, 423, 5xx or a
+  code its documentation does not describe as "not processed", it may have been posted: it is counted
+  and never sent again (no duplicates).
+- One request at a time, two starts **500 ms apart at least**.
+- **Pauses, per target** (space or person): after a 429 or 423 the target waits for the `Retry-After`
+  delay; without it, and after a 5xx or an unexpected answer, 60 s doubling up to 1 h; always between
+  60 s and 6 h, kept across restarts, back to 60 s after a success. A target in trouble does not pause the
+  others (the cap and the spacing stay common).
+- **403, 404** (bot removed from the space, unknown address): the target is refused for **24 h**; a new
+  space id is tried at once, and a click on **Test the bot** lets every refused target be tried again by
+  its next message. **400** refuses only that message.
+- **401** on a message or on **Test the bot**: the token is refused, and nothing is sent with it. A **new
+  token** saved in the configuration is tried at once; a successful **Test the bot** lifts it too. A 401
+  or 403 when listing the spaces, a 403 on the identity, or an answer that cannot be read is "not read",
+  never a refusal of the token.
+- The buttons that read Webex run once every 5 s at most.
+- A message of Gladys must be answered within 5 s: the integration gives up at 3.5 s.
 
-## Dashboard
+## Status
 
-Add the **Demo status** widget to a dashboard: it shows the live
-temperature of the weather station and the power of the office plug, the
-connection the plug currently uses (orange when degraded) and the observed
-location. Its **Identify the light** button makes the demo light signal
-itself.
+The Configuration screen shows **Ready** (number of spaces set, the cap), with notes for a space not
+usable, refused or paused, personal addresses refused, and `/data` not readable yet; or a token missing,
+malformed or refused by Webex.
 
-## Troubleshooting
+## Privacy
 
-The integration logs everything it does: check the integration logs from the
-Gladys UI (or `docker logs` on the host) with `LOG_LEVEL=debug` for the full
-detail.
+This integration has no server of its own and its author receives nothing. What it does with your data:
+
+- **Sent to Webex** (Cisco), only through the Webex REST API (`webexapis.com`): the bot token, the texts
+  of the messages, the space ids and the e-mail addresses of the users who filled "My account". Webex
+  handles them under its own privacy statement.
+- **Kept in Gladys**: the token, the space ids and names, the e-mail addresses, in the Gladys database
+  (configuration and "My account").
+- **Kept in `/data/state.json`**: the dates of the messages of the last 24 hours, the last cap, a random
+  value, and 2-character salted fingerprints of the spaces or addresses refused or paused (with the date
+  of the refusal or the end of the pause) and of a refused token. No token, no id, no address, no text.
+  A fingerprint is shared by about one target in 256: in the rare case another space or address takes
+  the mark of a refused one after a restart, it is held until the 24 h or a click on **Test the bot**.
+  A space id changed during a run never takes a mark. A new token is tried at once (after a restart, unless it matches both fingerprints of the refused one: about 1 chance in 65536).
+- **Logs**: no token, no address, no id; targets appear as "space 1" or a short reference that changes at
+  every start, with the Webex `trackingId` of an error (for Webex support).
+
+Removing the integration removes `/data`; delete the bot on developer.webex.com to revoke its token.
+
+## Questions
+
+- **Can I send commands to Gladys through the bot?** Not in this version: receiving needs either a
+  public webhook (Gladys is not reachable from the Internet) or reading the chats every few seconds; see
+  the project TODO.
+- **More than three spaces?** Three slots in this version.
+- **Can the bot post where it is not a member?** No: Webex refuses it (403 or 404), the space is then
+  held 24 h.
