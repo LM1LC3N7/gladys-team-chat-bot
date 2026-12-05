@@ -78,3 +78,7 @@
 
 - Receiving commands (see above), images (multipart upload), more than three spaces.
 - `keywords` for the store: webex, bot, chat, team, notification, message.
+
+## Next patch
+
+- Review r2 minors (`_lots/lot29/reviews/team-chat-bot-r2.md`): a 429 on `POST /messages` is per bot (Webex REST API Basics): one shared pause would be better than one pause per target; an identity check answering 403 is remembered as "bot" for the whole life of the token (a person token without `spark:people_read` can post): re-check later; a slow identity (> 1.75 s) is read again for each message.
